@@ -14,3 +14,4 @@ export * from './DropdownMenu';
 export * from './StatCard';
 export * from './DemoBanner';
 export * from './ToastNotification';
+export * from './ImagePreviewModal';

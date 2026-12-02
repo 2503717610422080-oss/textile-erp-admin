@@ -44,7 +44,7 @@ export function StatCard({
             prefix={prefix}
             suffix={suffix}
             separator=","
-            duration={0.9}
+            duration={0.45}
             trigger="load"
           />
         </div>

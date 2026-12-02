@@ -6,10 +6,16 @@ import { SIDEBAR_NAV_ITEMS } from '@/components/layout/navConfig';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ErpProvider } from '@/context/ErpContext';
 import { ToastProvider } from '@/context/ToastContext';
+import { CategoriesPage } from '@/pages/CategoriesPage';
+import { CustomersPage } from '@/pages/CustomersPage';
+import { DashboardPage } from '@/pages/DashboardPage';
+import { InventoryPage } from '@/pages/InventoryPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { ModulePlaceholderPage } from '@/pages/ModulePlaceholderPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { Phase1SmokePage } from '@/pages/Phase1SmokePage';
+import { ProductsPage } from '@/pages/ProductsPage';
+import type { ErpModuleKey } from '@/types';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
@@ -28,6 +34,23 @@ function PublicOnlyRoute({ children }: { children: ReactNode }) {
     return <Navigate to="/dashboard" replace />;
   }
   return <>{children}</>;
+}
+
+function renderModuleElement(key: ErpModuleKey): ReactNode {
+  switch (key) {
+    case 'dashboard':
+      return <DashboardPage />;
+    case 'products':
+      return <ProductsPage />;
+    case 'categories':
+      return <CategoriesPage />;
+    case 'inventory':
+      return <InventoryPage />;
+    case 'customers':
+      return <CustomersPage />;
+    default:
+      return <ModulePlaceholderPage moduleKey={key} />;
+  }
 }
 
 export function App() {
@@ -61,7 +84,7 @@ export function App() {
                   <Route
                     key={item.key}
                     path={item.path}
-                    element={<ModulePlaceholderPage moduleKey={item.key} />}
+                    element={renderModuleElement(item.key)}
                   />
                 ))}
               </Route>

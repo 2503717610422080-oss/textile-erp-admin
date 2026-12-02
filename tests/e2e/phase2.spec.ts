@@ -292,8 +292,8 @@ test.describe('Phase 2: Responsive Layout & Screenshots across 7 Viewports', () 
       expect(headerBox!.width).toBeLessThanOrEqual(vp.width);
 
       // Verify StatCards and DataTable exist cleanly
-      await expect(page.getByText('Seeded Products')).toBeVisible();
-      await expect(page.getByText('Order Book Value')).toBeVisible();
+      await expect(page.getByText('Total Products')).toBeVisible();
+      await expect(page.getByText('Total Revenue')).toBeVisible();
       await expect(page.locator('table')).toBeVisible();
 
       if (vp.width === 1366 && vp.height === 768) {
@@ -388,10 +388,11 @@ test.describe('Phase 2: Application Stability, LocalStorage & Demo Reset', () =>
     await page.reload();
     await expect(page.getByRole('button', { name: 'Notifications' })).not.toContainText('3');
 
-    // Test Safe Reset -> Restore Seed Data
-    await page.getByRole('button', { name: 'Test Safe Reset' }).click();
+    // Test Safe Reset -> Reset Demo Data via Topbar Profile Menu
+    await page.getByRole('button', { name: /Aarav Menon/i }).click();
+    await page.getByRole('button', { name: 'Reset Demo Data' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
-    await page.getByRole('button', { name: 'Restore Seed Data' }).click();
+    await page.getByRole('button', { name: 'Reset Demo Data' }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
 
     // Unread count should be restored back to 3 and persist across reload
@@ -399,11 +400,11 @@ test.describe('Phase 2: Application Stability, LocalStorage & Demo Reset', () =>
     await page.reload();
     await expect(page.getByRole('button', { name: 'Notifications' })).toContainText('3');
 
-    // Verify SearchFilterBar + Pagination inside module page
-    await page.getByPlaceholder(/Search products seed snapshot/i).fill('Mulmul');
+    // Verify SearchFilterBar + Reset inside Products module page
+    await page.getByPlaceholder(/Search products by name/i).fill('Mulmul');
     await expect(page.locator('table tbody tr')).toHaveCount(1);
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
-    await expect(page.locator('table tbody tr')).toHaveCount(5);
+    await expect(page.locator('table tbody tr')).toHaveCount(6);
 
     // Logout & Login again
     await page.getByRole('button', { name: /Aarav Menon/i }).click();

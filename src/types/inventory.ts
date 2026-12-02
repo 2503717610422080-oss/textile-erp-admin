@@ -6,6 +6,9 @@ export interface Warehouse {
   city: string;
   state: string;
   storageLocation: string;
+  contactPerson?: string;
+  phone?: string;
+  email?: string;
   status: 'Active' | 'Inactive';
   isDefault: boolean;
   createdAt: string;
