@@ -16,18 +16,47 @@ import type {
   CustomerAddress,
   ErpModuleKey,
   ErpState,
+  Invoice,
   Notification,
+  NotificationCategory,
+  Order,
+  OrderStatus,
+  PaymentTransaction,
   Product,
   ProductVariant,
+  ReturnRequest,
+  ReturnStatus,
+  Shipment,
+  ShipmentStatus,
   Warehouse,
   WarehouseStock,
 } from '@/types';
-import { generateId } from '@/utils/formatters';
+import { formatINR, generateId } from '@/utils/formatters';
 import { getAvailableStock } from '@/utils/inventoryHelpers';
 import {
   validateAndApplyBatchStockOperation,
   type BatchStockOperationInput,
 } from '@/utils/inventoryValidators';
+import {
+  ALLOWED_RETURN_TRANSITIONS,
+  applyTransactionRefund,
+  buildCommercialInvoice,
+  buildDemoOrder,
+  buildPaymentTransaction,
+  buildReturnRequestValidated,
+  cancelOrderAndReleaseStockAtomically,
+  completeReturnInspectionAtomically,
+  createDispatchShipmentAtomically,
+  reserveOrderStockAtomically,
+  transitionShipmentStatusSynced,
+  validateOrderStatusTransition,
+  type CompleteInspectionInput,
+  type CreateDispatchShipmentInput,
+  type CreateOrderInput,
+  type CreateReturnInput,
+  type ProcessRefundInput,
+  type RecordPaymentInput,
+} from '@/utils/phase4Validators';
 
 export const ERP_STORAGE_KEY = 'textile_erp_admin_v1';
 
@@ -153,6 +182,81 @@ interface ErpActions {
     adminName?: string
   ) => ActionResult<Customer>;
   deleteCustomer: (id: string, adminName?: string) => ActionResult;
+
+  // Phase 4: Orders
+  createOrder: (input: CreateOrderInput, adminName?: string) => ActionResult<Order>;
+  updateOrderStatus: (
+    orderId: string,
+    nextStatus: OrderStatus,
+    adminName?: string
+  ) => ActionResult<Order>;
+  reserveOrderStock: (
+    orderId: string,
+    warehouseId: string,
+    adminName?: string
+  ) => ActionResult<Order>;
+  cancelOrder: (
+    orderId: string,
+    reason: string,
+    adminName?: string
+  ) => ActionResult<Order>;
+  updateOrderNotes: (
+    orderId: string,
+    internalNotes: string,
+    adminName?: string
+  ) => ActionResult<Order>;
+
+  // Phase 4: Payments & Refunds
+  recordPayment: (
+    input: RecordPaymentInput,
+    adminName?: string
+  ) => ActionResult<PaymentTransaction>;
+  processRefund: (
+    input: ProcessRefundInput,
+    adminName?: string
+  ) => ActionResult<PaymentTransaction>;
+
+  // Phase 4: Invoices
+  generateInvoice: (
+    orderId: string,
+    invoiceDate?: string,
+    notes?: string,
+    adminName?: string
+  ) => ActionResult<Invoice>;
+  cancelInvoice: (
+    invoiceId: string,
+    reason?: string,
+    adminName?: string
+  ) => ActionResult<Invoice>;
+
+  // Phase 4: Shipping & Delivery
+  createDispatchShipment: (
+    input: CreateDispatchShipmentInput,
+    adminName?: string
+  ) => ActionResult<Shipment>;
+  updateShipmentStatus: (
+    shipmentId: string,
+    nextStatus: ShipmentStatus,
+    location?: string,
+    description?: string,
+    adminName?: string
+  ) => ActionResult<Shipment>;
+
+  // Phase 4: Returns & Exchanges
+  createReturnRequest: (
+    input: CreateReturnInput,
+    adminName?: string
+  ) => ActionResult<ReturnRequest>;
+  updateReturnStatus: (
+    returnId: string,
+    nextStatus: ReturnStatus,
+    notes?: string,
+    adminName?: string
+  ) => ActionResult<ReturnRequest>;
+  completeReturnInspection: (
+    input: CompleteInspectionInput,
+    adminName?: string
+  ) => ActionResult<ReturnRequest>;
 }
 
 interface ErpContextValue {
@@ -238,6 +342,25 @@ function makeAuditEntry(
     time: now.toTimeString().slice(0, 5),
     timestamp: now.toISOString(),
     description,
+  };
+}
+
+function makeNotificationEntry(
+  category: NotificationCategory,
+  title: string,
+  message: string,
+  relatedModule: ErpModuleKey,
+  relatedRecordId?: string
+): Notification {
+  return {
+    id: generateId('NTF'),
+    category,
+    title,
+    message,
+    relatedModule,
+    relatedRecordId,
+    isRead: false,
+    createdAt: new Date().toISOString(),
   };
 }
 
@@ -1241,6 +1364,640 @@ export function ErpProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  // ---------------- ORDERS (PHASE 4) ----------------
+  const createOrder = useCallback(
+    (input: CreateOrderInput, adminName = 'admin'): ActionResult<Order> => {
+      const current = stateRef.current;
+      const built = buildDemoOrder(current, input);
+      if (!built.ok) {
+        return { ok: false, error: built.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Order Created',
+        'orders',
+        built.order.id,
+        `Created demo order ${built.order.id} (${built.order.items.length} item(s), ${formatINR(built.order.totalAmount)}). Status: Pending.`
+      );
+      const notif = makeNotificationEntry(
+        'New order',
+        `New Order ${built.order.id}`,
+        `Demo order created for ${formatINR(built.order.totalAmount)} (Pending verification & stock reservation).`,
+        'orders',
+        built.order.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        orders: [built.order, ...current.orders],
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: built.order };
+    },
+    []
+  );
+
+  const updateOrderStatus = useCallback(
+    (
+      orderId: string,
+      nextStatus: OrderStatus,
+      adminName = 'admin'
+    ): ActionResult<Order> => {
+      const current = stateRef.current;
+      const existing = current.orders.find((o) => o.id === orderId);
+      if (!existing) {
+        return { ok: false, error: 'Order not found.' };
+      }
+      if (nextStatus === 'Cancelled') {
+        return {
+          ok: false,
+          error: 'Use the Cancel Order action with a cancellation reason to release reserved inventory.',
+        };
+      }
+      const check = validateOrderStatusTransition(existing.orderStatus, nextStatus);
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+
+      const updatedOrder: Order = {
+        ...existing,
+        orderStatus: nextStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      const log = makeAuditEntry(
+        adminName,
+        'Order Status Updated',
+        'orders',
+        orderId,
+        `Changed order ${orderId} status from "${existing.orderStatus}" to "${nextStatus}".`
+      );
+
+      const next: ErpState = {
+        ...current,
+        orders: current.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: updatedOrder };
+    },
+    []
+  );
+
+  const reserveOrderStock = useCallback(
+    (orderId: string, warehouseId: string, adminName = 'admin'): ActionResult<Order> => {
+      const current = stateRef.current;
+      const result = reserveOrderStockAtomically(current, orderId, warehouseId, adminName);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const totalUnits = result.updatedOrder.items.reduce(
+        (sum, it) => sum + it.reservedQty,
+        0
+      );
+      const log = makeAuditEntry(
+        adminName,
+        'Order Stock Reserved',
+        'orders',
+        orderId,
+        `Atomically reserved ${totalUnits} unit(s) for ${orderId} in warehouse ${warehouseId}.`
+      );
+
+      const lowStockAlerts: Notification[] = [];
+      for (const stock of result.nextWarehouseStocks) {
+        const wasAbove = current.warehouseStocks.find((s) => s.id === stock.id);
+        const prevAvail = wasAbove ? getAvailableStock(wasAbove) : 0;
+        const currAvail = getAvailableStock(stock);
+        if (
+          prevAvail > stock.minThreshold &&
+          currAvail <= stock.minThreshold
+        ) {
+          lowStockAlerts.push(
+            makeNotificationEntry(
+              'Low stock',
+              `Low Available Stock: ${stock.sku}`,
+              `Available stock for ${stock.sku} dropped to ${currAvail} (threshold ${stock.minThreshold}) after order reservation.`,
+              'inventory',
+              stock.id
+            )
+          );
+        }
+      }
+
+      const next: ErpState = {
+        ...current,
+        orders: current.orders.map((o) =>
+          o.id === orderId ? result.updatedOrder : o
+        ),
+        warehouseStocks: result.nextWarehouseStocks,
+        stockMovements: [...result.createdMovements, ...current.stockMovements],
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [...lowStockAlerts, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.updatedOrder };
+    },
+    []
+  );
+
+  const cancelOrder = useCallback(
+    (orderId: string, reason: string, adminName = 'admin'): ActionResult<Order> => {
+      const current = stateRef.current;
+      const result = cancelOrderAndReleaseStockAtomically(
+        current,
+        orderId,
+        reason,
+        adminName
+      );
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Order Cancelled',
+        'orders',
+        orderId,
+        `Cancelled order ${orderId} (${reason.trim()}). Released ${result.releasedUnits} reserved unit(s).`
+      );
+
+      const next: ErpState = {
+        ...current,
+        orders: current.orders.map((o) =>
+          o.id === orderId ? result.updatedOrder : o
+        ),
+        warehouseStocks: result.nextWarehouseStocks,
+        stockMovements: [...result.createdMovements, ...current.stockMovements],
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.updatedOrder };
+    },
+    []
+  );
+
+  const updateOrderNotes = useCallback(
+    (orderId: string, internalNotes: string, adminName = 'admin'): ActionResult<Order> => {
+      const current = stateRef.current;
+      const existing = current.orders.find((o) => o.id === orderId);
+      if (!existing) {
+        return { ok: false, error: 'Order not found.' };
+      }
+      const updatedOrder: Order = {
+        ...existing,
+        internalNotes: internalNotes.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      const log = makeAuditEntry(
+        adminName,
+        'Order Notes Updated',
+        'orders',
+        orderId,
+        `Updated internal notes for order ${orderId}.`
+      );
+      const next: ErpState = {
+        ...current,
+        orders: current.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+      return { ok: true, data: updatedOrder };
+    },
+    []
+  );
+
+  // ---------------- PAYMENTS & REFUNDS (PHASE 4) ----------------
+  const recordPayment = useCallback(
+    (
+      input: RecordPaymentInput,
+      adminName = 'admin'
+    ): ActionResult<PaymentTransaction> => {
+      const current = stateRef.current;
+      const result = buildPaymentTransaction(current, input);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        result.payment.status === 'Failed'
+          ? 'Payment Attempt Failed (Demo)'
+          : 'Payment Recorded (Demo)',
+        'payments',
+        result.payment.id,
+        `Recorded ${result.payment.status} ${result.payment.method} demo transaction ${result.payment.transactionRef} for order ${result.payment.orderId} (${formatINR(result.payment.amount)}).`
+      );
+      const notif = makeNotificationEntry(
+        'Payment',
+        `Payment ${result.payment.status}: ${result.payment.orderId}`,
+        `${result.payment.method} attempt (${formatINR(result.payment.amount)}) marked ${result.payment.status}.`,
+        'payments',
+        result.payment.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        payments: [result.payment, ...current.payments],
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.payment };
+    },
+    []
+  );
+
+  const processRefund = useCallback(
+    (
+      input: ProcessRefundInput,
+      adminName = 'admin'
+    ): ActionResult<PaymentTransaction> => {
+      const current = stateRef.current;
+      const result = applyTransactionRefund(current, input, adminName);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Demo Refund Processed',
+        'payments',
+        result.updatedPayment.id,
+        `Processed ${formatINR(result.refundEntry.amount)} demo refund on ${result.updatedPayment.id} for order ${result.updatedPayment.orderId}. Status: ${result.updatedPayment.status}.`
+      );
+      const notif = makeNotificationEntry(
+        'Refund',
+        `Demo Refund Issued: ${result.updatedPayment.orderId}`,
+        `Refunded ${formatINR(result.refundEntry.amount)} (${result.refundEntry.reason}).`,
+        'payments',
+        result.updatedPayment.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        payments: current.payments.map((p) =>
+          p.id === result.updatedPayment.id ? result.updatedPayment : p
+        ),
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.updatedPayment };
+    },
+    []
+  );
+
+  // ---------------- INVOICES (PHASE 4) ----------------
+  const generateInvoice = useCallback(
+    (
+      orderId: string,
+      invoiceDate?: string,
+      notes?: string,
+      adminName = 'admin'
+    ): ActionResult<Invoice> => {
+      const current = stateRef.current;
+      const result = buildCommercialInvoice(current, orderId, invoiceDate, notes);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Commercial Invoice Generated',
+        'invoices',
+        result.invoice.id,
+        `Generated non-GST commercial invoice ${result.invoice.invoiceNumber} for order ${orderId} (${formatINR(result.invoice.totalAmount)}).`
+      );
+
+      const next: ErpState = {
+        ...current,
+        invoices: [result.invoice, ...current.invoices],
+        orders: current.orders.map((o) =>
+          o.id === orderId
+            ? { ...o, invoiceId: result.invoice.id, updatedAt: new Date().toISOString() }
+            : o
+        ),
+        settings: {
+          ...current.settings,
+          invoice: {
+            ...current.settings.invoice,
+            nextSequence: result.nextSequence,
+          },
+        },
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.invoice };
+    },
+    []
+  );
+
+  const cancelInvoice = useCallback(
+    (invoiceId: string, reason = 'Administrative cancellation', adminName = 'admin'): ActionResult<Invoice> => {
+      const current = stateRef.current;
+      const existing = current.invoices.find((inv) => inv.id === invoiceId);
+      if (!existing) {
+        return { ok: false, error: 'Invoice not found.' };
+      }
+      if (existing.status === 'Cancelled') {
+        return { ok: false, error: `Invoice ${existing.invoiceNumber} is already Cancelled.` };
+      }
+
+      const updated: Invoice = {
+        ...existing,
+        status: 'Cancelled',
+        notes: `${existing.notes ? `${existing.notes} | ` : ''}Cancelled: ${reason.trim() || 'Administrative cancellation'}`,
+      };
+      const log = makeAuditEntry(
+        adminName,
+        'Commercial Invoice Cancelled',
+        'invoices',
+        invoiceId,
+        `Cancelled commercial invoice ${existing.invoiceNumber} (${reason.trim()}). Payment transactions remain independent.`
+      );
+
+      const next: ErpState = {
+        ...current,
+        invoices: current.invoices.map((inv) =>
+          inv.id === invoiceId ? updated : inv
+        ),
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: updated };
+    },
+    []
+  );
+
+  // ---------------- SHIPPING & DELIVERY (PHASE 4) ----------------
+  const createDispatchShipment = useCallback(
+    (
+      input: CreateDispatchShipmentInput,
+      adminName = 'admin'
+    ): ActionResult<Shipment> => {
+      const current = stateRef.current;
+      const result = createDispatchShipmentAtomically(current, input, adminName);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const totalUnits = result.shipment.items.reduce((s, it) => s + it.quantity, 0);
+      const log = makeAuditEntry(
+        adminName,
+        'Shipment Dispatched',
+        'shipping',
+        result.shipment.id,
+        `Dispatched ${totalUnits} unit(s) for order ${result.updatedOrder.id} via ${result.shipment.courierPartner} (${result.shipment.trackingNumber}).`
+      );
+      const notif = makeNotificationEntry(
+        'Shipping',
+        `Dispatched ${result.updatedOrder.id}`,
+        `Shipment ${result.shipment.id} (${totalUnits} unit(s)) dispatched via ${result.shipment.courierPartner}.`,
+        'shipping',
+        result.shipment.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        shipments: [result.shipment, ...current.shipments],
+        orders: current.orders.map((o) =>
+          o.id === result.updatedOrder.id ? result.updatedOrder : o
+        ),
+        warehouseStocks: result.nextWarehouseStocks,
+        stockMovements: [...result.createdMovements, ...current.stockMovements],
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.shipment };
+    },
+    []
+  );
+
+  const updateShipmentStatus = useCallback(
+    (
+      shipmentId: string,
+      nextStatus: ShipmentStatus,
+      location = '',
+      description = '',
+      adminName = 'admin'
+    ): ActionResult<Shipment> => {
+      const current = stateRef.current;
+      const result = transitionShipmentStatusSynced(
+        current,
+        shipmentId,
+        nextStatus,
+        location,
+        description
+      );
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Shipment Status Updated',
+        'shipping',
+        shipmentId,
+        `Shipment ${shipmentId} updated to "${nextStatus}"${result.updatedOrder ? ` (Order ${result.updatedOrder.id} synced to "${result.updatedOrder.orderStatus}")` : ''}.`
+      );
+      const notif = makeNotificationEntry(
+        'Shipping',
+        `Shipment ${shipmentId}: ${nextStatus}`,
+        description.trim() || `Tracking ${result.updatedShipment.trackingNumber} is now ${nextStatus}.`,
+        'shipping',
+        shipmentId
+      );
+
+      const next: ErpState = {
+        ...current,
+        shipments: current.shipments.map((s) =>
+          s.id === shipmentId ? result.updatedShipment : s
+        ),
+        orders: result.updatedOrder
+          ? current.orders.map((o) =>
+              o.id === result.updatedOrder!.id ? result.updatedOrder! : o
+            )
+          : current.orders,
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.updatedShipment };
+    },
+    []
+  );
+
+  // ---------------- RETURNS & EXCHANGES (PHASE 4) ----------------
+  const createReturnRequest = useCallback(
+    (input: CreateReturnInput, adminName = 'admin'): ActionResult<ReturnRequest> => {
+      const current = stateRef.current;
+      const result = buildReturnRequestValidated(current, input);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const log = makeAuditEntry(
+        adminName,
+        'Return Request Created',
+        'returns',
+        result.returnRequest.id,
+        `Created ${result.returnRequest.requestType} request ${result.returnRequest.id} for ${result.returnRequest.sku} x${result.returnRequest.quantity} (Order ${result.returnRequest.orderId}).`
+      );
+      const notif = makeNotificationEntry(
+        'Return request',
+        `New ${result.returnRequest.requestType}: ${result.returnRequest.id}`,
+        `${result.returnRequest.sku} x${result.returnRequest.quantity} requested for order ${result.returnRequest.orderId}.`,
+        'returns',
+        result.returnRequest.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        returns: [result.returnRequest, ...current.returns],
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.returnRequest };
+    },
+    []
+  );
+
+  const updateReturnStatus = useCallback(
+    (
+      returnId: string,
+      nextStatus: ReturnStatus,
+      notes = '',
+      adminName = 'admin'
+    ): ActionResult<ReturnRequest> => {
+      const current = stateRef.current;
+      const existing = current.returns.find((r) => r.id === returnId);
+      if (!existing) {
+        return { ok: false, error: 'Return request not found.' };
+      }
+      if (nextStatus === 'Completed') {
+        return {
+          ok: false,
+          error: 'Complete the 3-way warehouse inspection modal to mark a return Completed.',
+        };
+      }
+      const allowed = ALLOWED_RETURN_TRANSITIONS[existing.returnStatus] ?? [];
+      if (!allowed.includes(nextStatus)) {
+        return {
+          ok: false,
+          error: `Invalid return transition from "${existing.returnStatus}" to "${nextStatus}".`,
+        };
+      }
+
+      const updated: ReturnRequest = {
+        ...existing,
+        returnStatus: nextStatus,
+        inspection:
+          notes.trim() && existing.inspection
+            ? { ...existing.inspection, inspectionNotes: notes.trim() }
+            : existing.inspection,
+      };
+      const log = makeAuditEntry(
+        adminName,
+        'Return Status Updated',
+        'returns',
+        returnId,
+        `Updated return ${returnId} status from "${existing.returnStatus}" to "${nextStatus}".`
+      );
+
+      const next: ErpState = {
+        ...current,
+        returns: current.returns.map((r) => (r.id === returnId ? updated : r)),
+        auditLogs: [log, ...current.auditLogs],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: updated };
+    },
+    []
+  );
+
+  const completeReturnInspection = useCallback(
+    (
+      input: CompleteInspectionInput,
+      adminName = 'admin'
+    ): ActionResult<ReturnRequest> => {
+      const current = stateRef.current;
+      const result = completeReturnInspectionAtomically(current, input, adminName);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const { sellableQty, damagedQty, rejectedQty } = result.updatedReturn.inspection!;
+      const log = makeAuditEntry(
+        adminName,
+        'Return Inspection Completed',
+        'returns',
+        result.updatedReturn.id,
+        `Completed 3-way inspection for ${result.updatedReturn.id}: Sellable ${sellableQty}, Damaged ${damagedQty}, Rejected ${rejectedQty}.`
+      );
+      const notif = makeNotificationEntry(
+        'Return request',
+        `Return Inspected: ${result.updatedReturn.id}`,
+        `Stock updated — Sellable: ${sellableQty}, Damaged: ${damagedQty}, Rejected (excluded): ${rejectedQty}.`,
+        'returns',
+        result.updatedReturn.id
+      );
+
+      const next: ErpState = {
+        ...current,
+        returns: current.returns.map((r) =>
+          r.id === result.updatedReturn.id ? result.updatedReturn : r
+        ),
+        orders: result.updatedOrder
+          ? current.orders.map((o) =>
+              o.id === result.updatedOrder!.id ? result.updatedOrder! : o
+            )
+          : current.orders,
+        warehouseStocks: result.nextWarehouseStocks,
+        stockMovements: [...result.createdMovements, ...current.stockMovements],
+        rejectedStocks: result.createdRejectedRecord
+          ? [result.createdRejectedRecord, ...current.rejectedStocks]
+          : current.rejectedStocks,
+        auditLogs: [log, ...current.auditLogs],
+        notifications: [notif, ...current.notifications],
+      };
+      stateRef.current = next;
+      setState(next);
+
+      return { ok: true, data: result.updatedReturn };
+    },
+    []
+  );
+
   const actions = useMemo<ErpActions>(
     () => ({
       resetDemoData,
@@ -1262,6 +2019,20 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       createCustomer,
       updateCustomer,
       deleteCustomer,
+      createOrder,
+      updateOrderStatus,
+      reserveOrderStock,
+      cancelOrder,
+      updateOrderNotes,
+      recordPayment,
+      processRefund,
+      generateInvoice,
+      cancelInvoice,
+      createDispatchShipment,
+      updateShipmentStatus,
+      createReturnRequest,
+      updateReturnStatus,
+      completeReturnInspection,
     }),
     [
       resetDemoData,
@@ -1283,6 +2054,20 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       createCustomer,
       updateCustomer,
       deleteCustomer,
+      createOrder,
+      updateOrderStatus,
+      reserveOrderStock,
+      cancelOrder,
+      updateOrderNotes,
+      recordPayment,
+      processRefund,
+      generateInvoice,
+      cancelInvoice,
+      createDispatchShipment,
+      updateShipmentStatus,
+      createReturnRequest,
+      updateReturnStatus,
+      completeReturnInspection,
     ]
   );
 

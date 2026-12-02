@@ -10,11 +10,16 @@ import { CategoriesPage } from '@/pages/CategoriesPage';
 import { CustomersPage } from '@/pages/CustomersPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { InventoryPage } from '@/pages/InventoryPage';
+import { InvoicesPage } from '@/pages/InvoicesPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { ModulePlaceholderPage } from '@/pages/ModulePlaceholderPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
+import { OrdersPage } from '@/pages/OrdersPage';
+import { PaymentsPage } from '@/pages/PaymentsPage';
 import { Phase1SmokePage } from '@/pages/Phase1SmokePage';
 import { ProductsPage } from '@/pages/ProductsPage';
+import { ReturnsPage } from '@/pages/ReturnsPage';
+import { ShippingPage } from '@/pages/ShippingPage';
 import type { ErpModuleKey } from '@/types';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
@@ -44,10 +49,20 @@ function renderModuleElement(key: ErpModuleKey): ReactNode {
       return <ProductsPage />;
     case 'categories':
       return <CategoriesPage />;
+    case 'orders':
+      return <OrdersPage />;
     case 'inventory':
       return <InventoryPage />;
     case 'customers':
       return <CustomersPage />;
+    case 'payments':
+      return <PaymentsPage />;
+    case 'invoices':
+      return <InvoicesPage />;
+    case 'shipping':
+      return <ShippingPage />;
+    case 'returns':
+      return <ReturnsPage />;
     default:
       return <ModulePlaceholderPage moduleKey={key} />;
   }

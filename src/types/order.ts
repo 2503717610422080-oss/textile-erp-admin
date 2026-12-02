@@ -24,7 +24,7 @@ export type OrderPaymentStatus =
   | 'Partially Refunded'
   | 'Refunded';
 
-export type PaymentMethod = 'UPI' | 'Card' | 'Net Banking' | 'COD';
+export type PaymentMethod = 'UPI' | 'Credit Card' | 'Debit Card' | 'Card' | 'Net Banking' | 'COD';
 
 export interface CustomerAddress {
   id: string;
@@ -91,9 +91,13 @@ export interface Order {
 }
 
 export type ShipmentStatus =
+  | 'Pending'
+  | 'Ready for Dispatch'
   | 'Awaiting Dispatch'
   | 'Packed'
+  | 'Dispatched'
   | 'Shipped'
+  | 'In Transit'
   | 'Out for Delivery'
   | 'Delivered'
   | 'Delivery Failed'

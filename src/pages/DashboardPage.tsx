@@ -122,6 +122,18 @@ export function DashboardPage() {
   const kpis = useMemo(() => {
     const activeOrders = filteredOrders.filter((o) => o.orderStatus !== 'Cancelled');
     const totalRevenue = activeOrders.reduce((sum, o) => sum + o.totalAmount, 0);
+    const filteredOrderIds = new Set(filteredOrders.map((o) => o.id));
+    const settledRevenue = state.payments.reduce((sum, tx) => {
+      if (!filteredOrderIds.has(tx.orderId)) return sum;
+      if (
+        tx.status === 'Paid' ||
+        tx.status === 'Partially Refunded' ||
+        tx.status === 'Refunded'
+      ) {
+        return sum + Math.max(0, tx.amount - tx.refundedAmount);
+      }
+      return sum;
+    }, 0);
     const pendingOrders = filteredOrders.filter((o) =>
       ['Pending', 'Confirmed', 'Processing', 'Packed'].includes(o.orderStatus)
     ).length;
@@ -142,6 +154,7 @@ export function DashboardPage() {
 
     return {
       totalRevenue,
+      settledRevenue,
       totalOrders: filteredOrders.length,
       pendingOrders,
       completedOrders,
@@ -152,6 +165,7 @@ export function DashboardPage() {
     };
   }, [
     filteredOrders,
+    state.payments,
     state.warehouseStocks,
     state.customers.length,
     state.products.length,
@@ -394,7 +408,7 @@ export function DashboardPage() {
           label="Total Revenue"
           value={kpis.totalRevenue}
           prefix="₹"
-          subtitle="Excludes cancelled orders"
+          subtitle={`Settled net: ${formatINR(kpis.settledRevenue)}`}
           icon={<IndianRupee className="h-5 w-5" />}
           accent="navy"
           highlight

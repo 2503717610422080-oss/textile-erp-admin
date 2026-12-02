@@ -25,7 +25,10 @@ const STATUS_STYLE_MAP: Record<string, string> = {
   // Pending / Partial / Warning
   pending: 'bg-amber-50 text-amber-700 border-amber-200',
   requested: 'bg-amber-50 text-amber-700 border-amber-200',
+  'ready for dispatch': 'bg-indigo-50 text-[#4355DB] border-indigo-200',
   'awaiting dispatch': 'bg-amber-50 text-amber-700 border-amber-200',
+  dispatched: 'bg-blue-50 text-blue-700 border-blue-200',
+  'in transit': 'bg-blue-50 text-blue-700 border-blue-200',
   'partially received': 'bg-amber-50 text-amber-700 border-amber-200',
   'partially refunded': 'bg-amber-50 text-amber-700 border-amber-200',
   partially_fulfilled: 'bg-amber-50 text-amber-700 border-amber-200',
