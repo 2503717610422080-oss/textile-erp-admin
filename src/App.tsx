@@ -1,41 +1,79 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { ToastViewport } from '@/components/common';
+import { AdminLayout } from '@/components/layout/AdminLayout';
+import { SIDEBAR_NAV_ITEMS } from '@/components/layout/navConfig';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { ErpProvider } from '@/context/ErpContext';
+import { ToastProvider } from '@/context/ToastContext';
+import { LoginPage } from '@/pages/LoginPage';
+import { ModulePlaceholderPage } from '@/pages/ModulePlaceholderPage';
+import { NotFoundPage } from '@/pages/NotFoundPage';
 import { Phase1SmokePage } from '@/pages/Phase1SmokePage';
 
-const ERP_ROUTES = [
-  '/login',
-  '/dashboard',
-  '/products',
-  '/categories',
-  '/orders',
-  '/inventory',
-  '/customers',
-  '/payments',
-  '/invoices',
-  '/shipping',
-  '/returns',
-  '/offers',
-  '/suppliers',
-  '/purchases',
-  '/reports',
-  '/staff',
-  '/audit-logs',
-  '/notifications',
-  '/settings',
-];
+function ProtectedRoute({ children }: { children: ReactNode }) {
+  const { isAuthenticated } = useAuth();
+  const location = useLocation();
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+
+  return <>{children}</>;
+}
+
+function PublicOnlyRoute({ children }: { children: ReactNode }) {
+  const { isAuthenticated } = useAuth();
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <>{children}</>;
+}
 
 export function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-        {ERP_ROUTES.map((routePath) => (
-          <Route key={routePath} path={routePath} element={<Phase1SmokePage />} />
-        ))}
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
-    </BrowserRouter>
+    <ToastProvider>
+      <AuthProvider>
+        <ErpProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route
+                path="/login"
+                element={
+                  <PublicOnlyRoute>
+                    <LoginPage />
+                  </PublicOnlyRoute>
+                }
+              />
+              {/* Preserved Phase 1 verification route */}
+              <Route path="/phase1-smoke" element={<Phase1SmokePage />} />
+
+              {/* Protected ERP Admin Shell with exact 18 module routes */}
+              <Route
+                element={
+                  <ProtectedRoute>
+                    <AdminLayout />
+                  </ProtectedRoute>
+                }
+              >
+                {SIDEBAR_NAV_ITEMS.map((item) => (
+                  <Route
+                    key={item.key}
+                    path={item.path}
+                    element={<ModulePlaceholderPage moduleKey={item.key} />}
+                  />
+                ))}
+              </Route>
+
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+            <ToastViewport />
+          </BrowserRouter>
+        </ErpProvider>
+      </AuthProvider>
+    </ToastProvider>
   );
 }
 
 export default App;
-

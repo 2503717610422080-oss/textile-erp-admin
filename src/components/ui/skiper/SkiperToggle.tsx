@@ -58,6 +58,7 @@ export const SkiperToggleButton = ({
       >
         <clipPath id={`skiper-clip-${clipId}`}>
           <motion.path
+            initial={false}
             animate={{ y: isToggled ? 10 : 0, x: isToggled ? -12 : 0 }}
             transition={{ ease: 'easeInOut', duration: 0.35 }}
             d="M0-5h30a1 1 0 0 0 9 13v24H0Z"
@@ -65,12 +66,15 @@ export const SkiperToggleButton = ({
         </clipPath>
         <g clipPath={`url(#skiper-clip-${clipId})`}>
           <motion.circle
+            r={8}
+            initial={{ r: isToggled ? 10 : 8 }}
             animate={{ r: isToggled ? 10 : 8 }}
             transition={{ ease: 'easeInOut', duration: 0.35 }}
             cx="16"
             cy="16"
           />
           <motion.g
+            initial={false}
             animate={{
               rotate: isToggled ? -100 : 0,
               scale: isToggled ? 0.5 : 1,
